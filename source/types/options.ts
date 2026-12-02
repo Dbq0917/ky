@@ -177,6 +177,24 @@ export type KyOptions = {
 	prefix?: URL | string | undefined;
 
 	/**
+	A name that groups requests competing for the same result, such as the time ranges of one dashboard. Only the newest request in a session is kept; starting another request with the same name immediately aborts the previous one, which rejects with a `SupersededError`.
+
+	The slot is claimed once when the request is created and is kept through its retries, so a retry never supersedes its own request. If the request is not given a session, it is not replaced by any other request.
+
+	@example
+	```
+	import ky from 'ky';
+
+	// Clicking another range aborts the request for the previous one.
+	await ky('https://example.com/dashboard', {
+		session: 'dashboard',
+		searchParams: {range: 'last-7-days'},
+	}).json();
+	```
+	*/
+	session?: string | undefined;
+
+	/**
 	Controls retry behavior. Each field is documented in the `RetryOptions` type.
 
 	If `retry` is a number, it will be used as `limit` and other defaults will remain in place.
@@ -550,6 +568,7 @@ export interface NormalizedOptions extends Readonly<RequestInit> { // eslint-dis
 	readonly onDownloadProgress?: NonNullable<Options['onDownloadProgress']>;
 	readonly onUploadProgress?: NonNullable<Options['onUploadProgress']>;
 	readonly context: Record<string, unknown>;
+	readonly session?: string | undefined;
 }
 
 export type {RetryOptions, ShouldRetryState} from './retry.js';

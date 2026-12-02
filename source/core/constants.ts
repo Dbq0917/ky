@@ -282,6 +282,7 @@ export const kyOptionKeys: KyOptionsRegistry = {
 	onUploadProgress: true,
 	fetch: true,
 	context: true,
+	session: true,
 };
 
 // Standard RequestInit options that should NOT be passed separately to fetch()

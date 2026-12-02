@@ -421,6 +421,16 @@ const deepMergeInternal = <T>(isRoot: boolean, ...sources: Array<Partial<T> | un
 					throw new TypeError('`retry` must be a number or an object');
 				}
 
+				if (isRoot && key === 'session') {
+					if (value === null) {
+						throw new TypeError('The `session` option must not be `null`. Use `undefined` to clear it.');
+					}
+
+					if (value !== undefined && typeof value !== 'string') {
+						throw new TypeError('The `session` option must be a string');
+					}
+				}
+
 				// `retry` accepts a number as shorthand for `{limit: number}`. Expand it before
 				// merging so extending a numeric `retry` with an object keeps the limit instead
 				// of dropping it (e.g. `ky.create({retry: 3}).extend({retry: {methods: ['get']}})`),

@@ -4,6 +4,7 @@ import {NetworkError} from '../errors/NetworkError.js';
 import {ResponseSizeError} from '../errors/ResponseSizeError.js';
 import {TimeoutError} from '../errors/TimeoutError.js';
 import {ForceRetryError} from '../errors/ForceRetryError.js';
+import {SupersededError} from '../errors/SupersededError.js';
 
 // Handles cross-realm cases (e.g., iframes, different JS contexts) where `instanceof` fails.
 const isErrorType = (error: unknown, cls: {name: string}): boolean =>
@@ -129,6 +130,28 @@ const api = ky.extend({
 */
 export function isForceRetryError(error: unknown): error is ForceRetryError {
 	return isErrorType(error, ForceRetryError);
+}
+
+/**
+Type guard to check if an error is a `SupersededError`.
+
+@param error - The error to check
+@returns `true` if the error is a `SupersededError`, `false` otherwise
+
+@example
+```
+import ky, {isSupersededError} from 'ky';
+try {
+	const response = await ky.get('/api/dashboard', {session: 'dashboard'});
+} catch (error) {
+	if (isSupersededError(error)) {
+		// A newer request for the same session replaced this one.
+	}
+}
+```
+*/
+export function isSupersededError(error: unknown): error is SupersededError {
+	return isErrorType(error, SupersededError);
 }
 
 /**

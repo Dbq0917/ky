@@ -100,6 +100,7 @@ export {NetworkError} from './errors/NetworkError.js';
 export {TimeoutError} from './errors/TimeoutError.js';
 export {ResponseSizeError} from './errors/ResponseSizeError.js';
 export {ForceRetryError} from './errors/ForceRetryError.js';
+export {SupersededError} from './errors/SupersededError.js';
 export {
 	isKyError,
 	isHTTPError,
@@ -107,6 +108,7 @@ export {
 	isTimeoutError,
 	isResponseSizeError,
 	isForceRetryError,
+	isSupersededError,
 } from './utils/type-guards.js';
 export {replaceOption} from './utils/merge.js';
 

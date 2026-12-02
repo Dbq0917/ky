@@ -73,6 +73,11 @@ const withoutHooks: Options = {hooks: {beforeRequest: undefined, afterResponse: 
 const withoutSignal: Options = {signal: undefined};
 const defaultRetries: Options = {retry: undefined};
 expectTypeOf(defaultRetries.retry).toMatchTypeOf<RetryOptions | number | undefined>();
+const withoutSession: Options = {session: undefined};
+expectTypeOf(withoutSession.session).toEqualTypeOf<string | undefined>();
+// @ts-expect-error - `session` is a string or `undefined`, never `null`.
+const sessionWithNull: Options = {session: null};
+expectTypeOf(sessionWithNull.session).toEqualTypeOf<string | undefined>();
 const withoutContainers: Options = {headers: undefined, hooks: undefined, context: undefined};
 expectTypeOf(withoutContainers.headers).toMatchTypeOf<Options['headers']>();
 expectTypeOf(withoutContainers.hooks).toMatchTypeOf<Options['hooks']>();

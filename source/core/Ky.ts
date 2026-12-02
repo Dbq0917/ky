@@ -3,6 +3,7 @@ import {NetworkError} from '../errors/NetworkError.js';
 import {NonError} from '../errors/NonError.js';
 import {ForceRetryError} from '../errors/ForceRetryError.js';
 import {SchemaValidationError} from '../errors/SchemaValidationError.js';
+import {SupersededError} from '../errors/SupersededError.js';
 import {TimeoutError} from '../errors/TimeoutError.js';
 import type {
 	Input,
@@ -58,6 +59,7 @@ import {
 	supportsResponseStreams,
 	supportsRequestStreams,
 } from './constants.js';
+import {claimSession} from './sessions.js';
 
 const maxErrorResponseBodySize = 10 * 1024 * 1024;
 const prefixUrlRenamedErrorMessage = 'The `prefixUrl` option has been renamed `prefix` in v2 and enhanced to allow slashes in input. See also the new `baseUrl` option for improved flexibility with standard URL resolution: https://github.com/sindresorhus/ky#baseurl';
@@ -374,6 +376,8 @@ export class Ky {
 				if (originalRequest && ky.request !== originalRequest) {
 					cancelBody(ky.request, response);
 				}
+
+				ky.#releaseSession();
 			}
 		})() as ResponsePromise;
 
@@ -421,6 +425,10 @@ export class Ky {
 						await ky.#throwProcessedError(ky.#userProvidedAbortSignal.reason, request);
 					}
 
+					if (ky.#supersessionError !== undefined) {
+						await ky.#throwProcessedError(ky.#supersessionError, request);
+					}
+
 					throw error;
 				}
 
@@ -449,6 +457,11 @@ export class Ky {
 	#cachedNormalizedOptions: NormalizedOptions | undefined;
 	// When the `totalTimeout` budget runs out, or `Infinity` without a `totalTimeout`.
 	readonly #deadline: number;
+	readonly #session: string | undefined;
+	readonly #sessionSlot: ReturnType<typeof claimSession> | undefined;
+	readonly #supersessionController: AbortController | undefined;
+	readonly #cancellationSignal: AbortSignal | undefined;
+	#supersessionError: SupersededError | undefined;
 	// Responses returned by a `beforeRequest` or `beforeRetry` hook. They are used as-is, so a failing status throws instead of being retried.
 	readonly #hookResponses = new WeakSet<Response>();
 	readonly #responseRequests = new WeakMap<Response, Request>();
@@ -471,10 +484,14 @@ export class Ky {
 		}
 
 		// An `init` hook assigns straight onto the options object, so these are checked here, after every merge and hook. The defaults below would otherwise quietly turn a `null` into `GET`, no prefix, or the referrer of a `Request` input.
-		for (const key of ['headers', 'method', 'prefix', 'baseUrl', 'referrer', 'referrerPolicy'] as const) {
+		for (const key of ['headers', 'method', 'prefix', 'baseUrl', 'referrer', 'referrerPolicy', 'session'] as const) {
 			if (options[key] === null) {
 				throw new TypeError(`The \`${key}\` option must not be \`null\`. Use \`undefined\` to clear it.`);
 			}
+		}
+
+		if (options.session !== undefined && typeof options.session !== 'string') {
+			throw new TypeError('The `session` option must be a string');
 		}
 
 		if (options.context !== undefined && !isNonArrayObject(options.context)) {
@@ -496,6 +513,7 @@ export class Ky {
 			maxResponseSize,
 			context: options.context ?? {},
 		};
+		this.#session = this.#options.session;
 		// Checked here rather than on the way out, because the constructor already calls `stringifyJson`.
 		validateCallbackOptions(this.#options);
 		validateTimeoutOption(this.#options.timeout, 'timeout');
@@ -513,6 +531,15 @@ export class Ky {
 		if (supportsAbortController && supportsAbortSignal) {
 			this.#userProvidedAbortSignal = this.#options.signal ?? this.#requestInput?.signal;
 			this.#abortController = new globalThis.AbortController();
+			if (this.#session !== undefined) {
+				this.#supersessionController = new globalThis.AbortController();
+			}
+
+			this.#cancellationSignal = this.#userProvidedAbortSignal === undefined
+				? this.#supersessionController?.signal
+				: (this.#supersessionController === undefined
+					? this.#userProvidedAbortSignal
+					: AbortSignal.any([this.#userProvidedAbortSignal, this.#supersessionController.signal]));
 			this.#options.signal = this.#createManagedSignal();
 		}
 
@@ -585,11 +612,19 @@ export class Ky {
 		// `totalTimeout` starts when the request pipeline is created, so it also includes
 		// Ky's internal scheduling and user hook time before the first fetch attempt.
 		this.#deadline = typeof totalTimeout === 'number' ? getCurrentTime() + totalTimeout : Number.POSITIVE_INFINITY;
+
+		// Claiming here makes a newer call take effect immediately, before either request runs its pipeline. Retries reuse this claim instead of claiming again.
+		if (this.#session !== undefined) {
+			this.#sessionSlot = claimSession(this.#session, () => {
+				this.#supersede();
+			});
+		}
 	}
 
 	async #run(): Promise<Response | undefined> {
 		// Delay the fetch so that body method shortcuts can set the Accept header
 		await Promise.resolve();
+		this.#throwIfSuperseded();
 		const beforeRequestResponse = await this.#runBeforeRequestHooks();
 		if (beforeRequestResponse !== undefined) {
 			this.#retryLimit = normalizeRetryOptions(this.#options.retry).limit;
@@ -598,6 +633,8 @@ export class Ky {
 		let response = beforeRequestResponse ?? await this.#retry();
 
 		for (;;) {
+			this.#throwIfSuperseded();
+
 			// `undefined` means a hook stopped the flow.
 			if (response === undefined) {
 				return undefined;
@@ -620,6 +657,7 @@ export class Ky {
 
 			if (retryError === undefined) {
 				const currentResponse: Response = response;
+				this.#throwIfSuperseded();
 
 				// Opaque responses (`response.type === 'opaque'`) from `no-cors` requests always have `status: 0` and `ok: false`, but this is not a failure - the actual status is hidden by the browser.
 				if (currentResponse.ok || currentResponse.type === 'opaque' || !this.#shouldThrowHttpErrors(currentResponse)) {
@@ -646,6 +684,7 @@ export class Ky {
 			response = await this.#retryFromError(retryError);
 		}
 
+		this.#throwIfSuperseded();
 		this.#decorateResponse(response);
 
 		// If `onDownloadProgress` is passed, it uses the stream API internally
@@ -880,6 +919,7 @@ export class Ky {
 	// the caller's `.json()`/`.text()`/etc. promise must settle, so a timeout here always rejects.
 	async #raceBodyRead(createBodyPromise: () => Promise<unknown>, response: Response): Promise<unknown> {
 		const failedRequest = this.#getResponseRequest(response);
+		this.#throwIfSuperseded();
 		let timeoutMilliseconds: number | undefined;
 		try {
 			timeoutMilliseconds = this.#getEffectiveTimeout();
@@ -897,6 +937,11 @@ export class Ky {
 		} catch (error: unknown) {
 			if (this.#userProvidedAbortSignal?.aborted) {
 				await this.#throwProcessedError(this.#userProvidedAbortSignal.reason, failedRequest);
+			}
+
+			if (this.#supersessionError !== undefined) {
+				cancelBody(response);
+				this.#throwIfSuperseded();
 			}
 
 			if (this.#getRemainingTotalTimeout() !== 0) {
@@ -917,6 +962,8 @@ export class Ky {
 			await this.#throwProcessedError(this.#userProvidedAbortSignal.reason, failedRequest);
 		}
 
+		this.#throwIfSuperseded();
+
 		if (result === timedOut || this.#getRemainingTotalTimeout() === 0) {
 			// The stream is locked by the native body method's own reader by this point, so
 			// `response.body.cancel()` would reject as "already locked". Aborting the request's
@@ -929,7 +976,7 @@ export class Ky {
 	}
 
 	async #raceWithTotalTimeout<T>(operation: () => Promise<T>): Promise<T | typeof timedOut> {
-		const abortSignal = this.#userProvidedAbortSignal;
+		const abortSignal = this.#getCancellationSignal();
 		abortSignal?.throwIfAborted();
 
 		const remainingTotal = this.#getRemainingTotalTimeout();
@@ -1011,9 +1058,13 @@ export class Ky {
 	}
 
 	#createManagedSignal(): AbortSignal {
-		return this.#userProvidedAbortSignal
-			? AbortSignal.any([this.#userProvidedAbortSignal, this.#abortController!.signal])
-			: this.#abortController!.signal;
+		const signals = [
+			this.#userProvidedAbortSignal,
+			this.#abortController!.signal,
+			this.#supersessionController?.signal,
+		].filter(signal => signal !== undefined);
+
+		return AbortSignal.any(signals);
 	}
 
 	// A `throwHttpErrors` predicate that throws used to escape from the `if` condition, before the body was read or released, leaving the caller with an error and no handle on the response to release it with.
@@ -1124,9 +1175,10 @@ export class Ky {
 
 	async #retryFromError(error: unknown): Promise<Response | void> {
 		this.#throwIfAbortedByUser();
+		this.#throwIfSuperseded();
 
 		const retryDelay = Math.min(await this.#calculateRetryDelay(error), maxSafeTimeout);
-		const delayOptions = {signal: this.#userProvidedAbortSignal};
+		const delayOptions = {signal: this.#getCancellationSignal()};
 
 		const remainingTimeout = this.#getRemainingTotalTimeout();
 		if (remainingTimeout === 0) {
@@ -1143,6 +1195,7 @@ export class Ky {
 		await delay(retryDelay, delayOptions);
 
 		this.#throwIfTotalTimeoutExhausted();
+		this.#throwIfSuperseded();
 
 		// Reset abortController if it was aborted (happens on timeout retry) so hooks and the retried request get a fresh signal
 		if (this.#abortController?.signal.aborted) {
@@ -1173,6 +1226,7 @@ export class Ky {
 			} catch (hookError) {
 				// A cancellation is part of the request lifecycle, so it reaches `beforeError` like every other abort rather than being hidden as a hook error below.
 				this.#throwIfAbortedByUser();
+				this.#throwIfSuperseded();
 
 				// Preserve the original request error path (`throw error`) so beforeError hooks can still run. `isError` rather than `instanceof`, so a cross-realm error is recognised the same way `#throwProcessedError` does.
 				if (isError(hookError) && hookError !== error) {
@@ -1210,12 +1264,15 @@ export class Ky {
 		}
 
 		this.#throwIfTotalTimeoutExhausted();
+		this.#throwIfSuperseded();
 
 		this.#retryCount++;
 		return this.#retry();
 	}
 
 	async #fetch(): Promise<Response> {
+		this.#throwIfSuperseded();
+
 		// A previous attempt can return without consuming its upload. Release that unused branch before replacing the request reference.
 		cancelBody(this.#originalRequest, this.request);
 
@@ -1251,6 +1308,11 @@ export class Ky {
 				throw new TypeError('The `fetch` option must resolve with a `Response`');
 			}
 
+			if (this.#supersessionError !== undefined) {
+				cancelBody(response);
+				this.#throwIfSuperseded();
+			}
+
 			if (this.#getRemainingTotalTimeout() === 0) {
 				this.#abortController?.abort();
 				cancelBody(response);
@@ -1260,6 +1322,7 @@ export class Ky {
 			return this.#setResponseRequest(response, request);
 		} catch (error) {
 			this.#throwIfAbortedByUser();
+			this.#throwIfSuperseded();
 			if (this.#getRemainingTotalTimeout() === 0) {
 				this.#abortController?.abort();
 				throw new TimeoutError(request);
@@ -1276,6 +1339,30 @@ export class Ky {
 	// Chromium reports a user abort during a fetch or body read as `TypeError: Failed to fetch`, which would otherwise be mistaken for a dropped connection. Surface the abort reason instead, like other runtimes do.
 	#throwIfAbortedByUser(): void {
 		this.#userProvidedAbortSignal?.throwIfAborted();
+	}
+
+	#supersede(): void {
+		if (this.#supersessionError !== undefined) {
+			return;
+		}
+
+		const error = new SupersededError(this.#sentRequest, this.#session!);
+		this.#supersessionError = error;
+		this.#supersessionController?.abort(error);
+	}
+
+	#throwIfSuperseded(): void {
+		if (this.#supersessionError !== undefined) {
+			throw this.#supersessionError;
+		}
+	}
+
+	#getCancellationSignal(): AbortSignal | undefined {
+		return this.#cancellationSignal;
+	}
+
+	#releaseSession(): void {
+		this.#sessionSlot?.release();
 	}
 
 	// `0` once the `totalTimeout` budget is spent, and `Infinity` without a `totalTimeout`.

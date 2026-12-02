@@ -437,6 +437,25 @@ const json = await ky('https://example.com', {
 }).json();
 ```
 
+##### session
+
+Type: `string`\
+Default: `undefined`
+
+A name that groups requests competing for the same result, such as the time ranges of one dashboard. Only the newest request in a session is kept. Starting another request with the same name immediately aborts the previous one, which rejects with a [`SupersededError`](#supersedederror).
+
+The session slot is claimed once when the request is created and kept through its retries, so a retry never supersedes its own request. Requests without a session are not replaced by any other request, and requests with different session names do not affect each other.
+
+```js
+import ky from 'ky';
+
+// Clicking another range aborts the request for the previous one.
+const data = await ky('https://example.com/dashboard', {
+	session: 'dashboard',
+	searchParams: {range: 'last-7-days'},
+}).json();
+```
+
 ##### maxResponseSize
 
 Type: `number`\
@@ -1290,7 +1309,7 @@ const response = await api.get('https://example.com/api');
 
 ### KyError
 
-Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, and `ForceRetryError` extend this class.
+Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, `SupersededError`, and `ForceRetryError` extend this class.
 
 You can use `instanceof KyError` to check if an error originated from Ky, or use the `isKyError()` type guard for cross-realm compatibility and TypeScript type narrowing.
 
@@ -1426,6 +1445,25 @@ try {
 	if (isNetworkError(error)) {
 		console.log('Network error:', error.message);
 		console.log('Original error:', error.cause);
+	}
+}
+```
+
+### SupersededError
+
+The error thrown when another request with the same [`session`](#session) name replaces a request before it finishes. It has a `request` property with the superseded [`Request` object](https://developer.mozilla.org/en-US/docs/Web/API/Request) and a `session` property with the session name.
+
+```js
+import ky, {isSupersededError} from 'ky';
+
+try {
+	await ky('https://example.com/dashboard', {
+		session: 'dashboard',
+		searchParams: {range: 'yesterday'},
+	}).json();
+} catch (error) {
+	if (isSupersededError(error)) {
+		console.log('Replaced by a newer dashboard request:', error.session);
 	}
 }
 ```
