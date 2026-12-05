@@ -112,3 +112,55 @@ export {replaceOption} from './utils/merge.js';
 
 // Intentionally not exporting this for now as it's just an implementation detail and we don't want to commit to a certain API yet at least.
 // export {NonError} from './errors/NonError.js';
+
+// Cache-first data-fetching chain: account/method/path scoped durable cache
+// with body-plus-summary integrity, TTL, LRU cap, batched quota-aware flush and
+// cross-tab reconciliation. See `source/cache/` for the implementation.
+export {
+	DataCache,
+	createDataCache,
+	createCachedClient,
+	cachedFetch,
+	cachedJson,
+	resolveCachePath,
+	ANONYMOUS_ACCOUNT,
+	LocalStorageCacheStorage,
+	MemoryCacheStorage,
+	MemoryStorageBus,
+	createLinkedMemoryStorages,
+	createDefaultCacheStorage,
+	computeChecksum,
+	matchesChecksum,
+	CHECKSUM_ALGORITHM,
+	compositeCacheKey,
+	normalizeMethod as normalizeCacheMethod,
+	bodyStorageKey,
+	metaStorageKey,
+	parseStorageKey as parseCacheStorageKey,
+	isCacheStorageKey,
+	storageId as cacheStorageId,
+	CACHE_KEY_PREFIX as CACHE_STORAGE_KEY_PREFIX,
+} from './cache/index.js';
+
+export type {
+	CachedClient,
+	CachedClientOptions,
+	CachedRequestOptions,
+	CachedEntry,
+	CacheEntryInput,
+	CacheMeta,
+	CacheChecksum,
+	DataCacheOptions,
+	DataCacheStats,
+	DataCacheEvent,
+	DataCacheListener,
+	DataCacheErrorContext,
+	DataCacheErrorPhase,
+	CacheEvictionReason,
+	CacheStorageAdapter,
+	CacheStorageChange,
+	CacheStorageChangeListener,
+	MemoryCacheStorageOptions,
+	CacheKeyParts,
+	ParsedStorageKey,
+} from './cache/index.js';

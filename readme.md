@@ -1938,6 +1938,42 @@ It's just a random short npm package name I managed to get. It does, however, ha
 
 > A form of text-able slang, KY is an abbreviation for 空気読めない (kuuki yomenai), which literally translates into “cannot read the air.” It's a phrase applied to someone who misses the implied meaning.
 
+## Cached data fetching
+
+The package also ships a cache-first data-fetching chain built on top of ky (`source/cache/`), aimed at product-list/detail pages that are revisited often. It keeps successful responses in a cache scoped by account, HTTP method and resolved path, and persists them so a reload, a second tab or a network outage does not lose the last good response.
+
+```js
+import {createCachedClient} from 'ky';
+
+const client = createCachedClient({
+	baseUrl: 'https://api.example.com',
+	account: currentUser.id, // switch with client.setAccount(id); wipe with client.logout()
+	ttl: 60_000,             // fresh window per entry, in ms
+	maxEntries: 100,         // count cap; oldest by last-used time is evicted first
+});
+
+// First call hits the network; later calls within the TTL are served from cache.
+const products = await client.json('/products?page=1');
+const detail = await client.json('/products/42');
+```
+
+How the chain behaves:
+
+- Cache identity is the composite of `account`, `method` and the resolved URL (path plus query), so list pages, detail pages and different accounts never share an entry.
+- Each entry is stored as two keys: the response body is written first, then a summary record containing a checksum (FNV-1a over UTF-8 bytes plus length), timestamps and response metadata. On read the body is re-checksummed; a missing or mismatched summary (for example a half-written body) makes the entry behave as absent and the pair is quarantined. One corrupt path is removed in isolation and never blocks the other paths.
+- Every entry carries `createdAt`; entries older than the configured TTL are not served and trigger a refetch.
+- Concurrent calls for the same key share one in-flight request, so interleaved list/detail clicks cannot hit the same address repeatedly.
+- Writes are coalesced into batches and flushed through the storage adapter. When the backing store reports a quota error, the oldest entries are evicted first (in batches) and the pending batch is rewritten once.
+- The default adapter uses `localStorage`, which persists across restarts and fires `storage` events in other tabs: a newly opened tab hydrates from disk, and an already open tab reconciles writes from another tab. Pass a custom `storage` adapter (the tests use an in-memory adapter with a linked bus that simulates tabs) for Node or special runtimes.
+- `client.clearAccount(account)` / `client.logout()` delete every durable entry of that account, so switching users cannot leave the previous user's data on the machine.
+
+The behavior is covered by `test/data-cache.ts` (Node + the local express test server, mirroring the existing ky test style) and `test/cache-browser.ts` (real Chromium cross-tab/localStorage check). Run them with:
+
+```sh
+npx ava test/data-cache.ts
+npx ava test/cache-browser.ts
+```
+
 ## Browser support
 
 The latest version of Chrome, Firefox, and Safari.
