@@ -447,6 +447,8 @@ export class Ky {
 	readonly #userProvidedAbortSignal: AbortSignal | undefined;
 	readonly #beforeRetryHookErrors = new WeakSet<Error>();
 	#cachedNormalizedOptions: NormalizedOptions | undefined;
+	// The fetch-only init keys are the same on every attempt until a `beforeRetry` hook changes options, so scanning `#options` once per attempt would redo identical work.
+	#nonRequestOptions: Record<string, unknown> | undefined;
 	// When the `totalTimeout` budget runs out, or `Infinity` without a `totalTimeout`.
 	readonly #deadline: number;
 	// Responses returned by a `beforeRequest` or `beforeRetry` hook. They are used as-is, so a failing status throws instead of being retried.
@@ -938,6 +940,11 @@ export class Ky {
 			return timedOut;
 		}
 
+		// With neither a total timeout budget nor a user-provided signal, the race can never be interrupted, so skip the timer, the abort listener, and the extra promises entirely. Every hook call otherwise paid that setup cost even though nothing could fire.
+		if (abortSignal === undefined && remainingTotal === Number.POSITIVE_INFINITY) {
+			return operation();
+		}
+
 		let timeoutId: ReturnType<typeof setTimeout> | undefined;
 		let abortListener: (() => void) | undefined;
 		let operationPromise: Promise<T> | undefined;
@@ -1219,7 +1226,8 @@ export class Ky {
 		// A previous attempt can return without consuming its upload. Release that unused branch before replacing the request reference.
 		cancelBody(this.#originalRequest, this.request);
 
-		const nonRequestOptions = findUnknownOptions(this.#options);
+		this.#nonRequestOptions ??= findUnknownOptions(this.#options);
+		const nonRequestOptions = this.#nonRequestOptions;
 		this.#retryLimit = normalizeRetryOptions(this.#options.retry).limit;
 		// Reattach the managed signal because Node.js can garbage-collect the abort controller used by Request.clone().
 		const retryRequest = this.#retryLimit > 0 ? this.#withManagedSignal(this.request.clone()) : undefined;
@@ -1302,6 +1310,7 @@ export class Ky {
 
 		Object.assign(this.#options, updatedOptions);
 		this.#cachedNormalizedOptions = undefined;
+		this.#nonRequestOptions = undefined;
 	}
 
 	#getNormalizedOptions(): NormalizedOptions {
